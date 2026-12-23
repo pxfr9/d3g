@@ -450,10 +450,33 @@ class get_session(object):
             cls.create_new()
         return cls.instance
 
+
+class get_dc_session(object):
+    """DCInside 전용 세션. 외부사이트/GoFile의 기존 세션과 분리한다."""
+    @classmethod
+    def create_new(cls):
+        session = requests.Session()
+        session.headers.update({
+            'User-Agent': (
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                'AppleWebKit/537.36 (KHTML, like Gecko) '
+                'Chrome/143.0.0.0 Safari/537.36'
+            ),
+            'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
+        })
+        cls.instance = session
+        return cls()
+
+    def __new__(cls):
+        if not hasattr(cls, 'instance'):
+            cls.create_new()
+        return cls.instance
+
+
 # url로 요청을 보내는 함수
 def get_html(url):
     try:
-        resp = get_session().get(url, timeout=5)
+        resp = get_dc_session().get(url, timeout=5)
     except requests.exceptions.RequestException as e:
         return e
     else:
@@ -1095,7 +1118,13 @@ def safe_get(url: str, *, referer: str | None = None, timeout: int | float = HTT
             raise requests.RequestException(f"비공개/사설 주소 요청 차단: {current}")
 
         try:
-            resp = get_session().get(
+            parsed_current = urlparse(current)
+            request_session = (
+                get_dc_session()
+                if is_dcinside_host(parsed_current.hostname or '')
+                else get_session()
+            )
+            resp = request_session.get(
                 current,
                 headers=headers or None,
                 timeout=timeout,
@@ -2347,7 +2376,7 @@ def fetch_comments(gallery_id: str, post_id: int) -> list[dict]:
         }
         headers = {"Referer": referer, "X-Requested-With": "XMLHttpRequest"}
         try:
-            resp = get_session().post(endpoint, data=payload, headers=headers, timeout=HTTP_TIMEOUT)
+            resp = get_dc_session().post(endpoint, data=payload, headers=headers, timeout=HTTP_TIMEOUT)
             resp.raise_for_status()
         except requests.RequestException as exc:
             logger.warning("댓글 요청 실패: post=%s page=%s (%s)", post_id, page, exc)
@@ -3289,12 +3318,12 @@ class Notification(QThread):
 
                 if self.server_error_count >= 3:
                     try:
-                        old_session = get_session()
+                        old_session = get_dc_session()
                         old_session.close()
                     except Exception as e:
                         self.logger.warning('기존 HTTP 세션 종료 중 오류가 발생했습니다.', exc_info=e)
 
-                    get_session.create_new()
+                    get_dc_session.create_new()
                     self.server_error_count = 0
                     self.logger.warning(
                         'HTTP 5xx 오류가 3회 연속 발생하여 세션을 새로 생성했습니다. '
@@ -3363,6 +3392,13 @@ class Notification(QThread):
 
                 title_f = f'{header} {title}'.strip().replace('\n', '\t')
 
+                # GitHub Actions 로그에서 새 글의 실제 게시 시각과 제목을 함께 확인한다.
+                date_cell = n.find('td', class_='gall_date')
+                if date_cell is not None:
+                    post_time = str(date_cell.get('title') or date_cell.get_text(' ', strip=True) or 'Unknown').strip()
+                else:
+                    post_time = 'Unknown'
+
                 blocked_title_word = find_blocked_word(title_f, self.blocked_title_words)
                 if blocked_title_word:
                     self.feature_seen_post_ids.add(post_id)
@@ -3406,7 +3442,10 @@ class Notification(QThread):
 
                 if post_id > self.last_check:
                     self.last_check = post_id
-                    self.logger.info(f'새글 파싱 성공: {post_id}')
+                    self.logger.info(
+                        '새글 파싱 성공: post=%s time=%s title=%s',
+                        post_id, post_time, title_f,
+                    )
                     self.logger.debug(f'new article data: {dict(title=title_f, author=author)}')
 
                 # 키워드=off 일 경우, 바로 토스트 메시지로 표시
