@@ -19,6 +19,7 @@ jobs:
         shell: bash
     timeout-minutes: 360
     env:
+      PYTHONIOENCODING: 'utf-8'
       DC_GALLERY_URL: ${{ inputs.gallery_url || vars.DC_GALLERY_URL }}
       GUESTBOOK_INTEREST_USERS: ${{ vars.GUESTBOOK_INTEREST_USERS }}
       # 6시간 강제 종료 전에 암호화/Artifact 업로드 시간을 남기기 위해 5시간에 정상 종료.
@@ -91,11 +92,13 @@ jobs:
         run: |
           python - <<'PY'
           import base64
+          import http.client
           import json
           import os
           import shutil
           import subprocess
           import tempfile
+          import time
           import urllib.error
           import urllib.parse
           import urllib.request
@@ -125,11 +128,18 @@ jobs:
               req.add_header('User-Agent', 'dc-monitor-state-merge')
               if data is not None:
                   req.add_header('Content-Type', 'application/json')
-              try:
-                  with urllib.request.urlopen(req, timeout=30) as resp:
-                      return resp.status, resp.read()
-              except urllib.error.HTTPError as exc:
-                  return exc.code, exc.read()
+              attempts = 3 if method == 'GET' else 1
+              for attempt in range(attempts):
+                  try:
+                      with urllib.request.urlopen(req, timeout=30) as resp:
+                          return resp.status, resp.read()
+                  except urllib.error.HTTPError as exc:
+                      return exc.code, exc.read()
+                  except (http.client.RemoteDisconnected, ConnectionError,
+                          TimeoutError, urllib.error.URLError):
+                      if attempt + 1 == attempts:
+                          raise
+                      time.sleep(attempt + 1)
 
           def merge_set_file(dst, src):
               values = set()
@@ -217,6 +227,7 @@ jobs:
         run: |
           python - <<'PY'
           import base64
+          import http.client
           import json
           import os
           import shutil
@@ -256,11 +267,18 @@ jobs:
               req.add_header('User-Agent', 'dc-monitor-state-merge')
               if data is not None:
                   req.add_header('Content-Type', 'application/json')
-              try:
-                  with urllib.request.urlopen(req, timeout=30) as resp:
-                      return resp.status, resp.read()
-              except urllib.error.HTTPError as exc:
-                  return exc.code, exc.read()
+              attempts = 3 if method == 'GET' else 1
+              for attempt in range(attempts):
+                  try:
+                      with urllib.request.urlopen(req, timeout=30) as resp:
+                          return resp.status, resp.read()
+                  except urllib.error.HTTPError as exc:
+                      return exc.code, exc.read()
+                  except (http.client.RemoteDisconnected, ConnectionError,
+                          TimeoutError, urllib.error.URLError):
+                      if attempt + 1 == attempts:
+                          raise
+                      time.sleep(attempt + 1)
 
           def ensure_branch():
               encoded_branch = urllib.parse.quote(branch, safe='')
