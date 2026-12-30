@@ -3591,9 +3591,20 @@ def run_github():
         default=int(os.getenv('DC_MONITOR_RUN_SECONDS', '0') or 0),
         help='0이면 외부에서 종료될 때까지 실행. GitHub workflow는 기본 18000초(5시간)로 설정.',
     )
+    parser.add_argument('--check-gallery', action='store_true')
     args = parser.parse_args()
 
     gallery_url, keyword_list, filter_title, filter_author = _load_github_runtime_config(args)
+    if args.check_gallery:
+        html = get_html(gallery_url)
+        if not isinstance(html, str):
+            raise SystemExit(f'DCInside gallery check failed: {html}')
+        table = BeautifulSoup(html, 'html.parser').select_one('table.gall_list tbody')
+        if table is None:
+            raise SystemExit('DCInside gallery check failed: gallery table not found')
+        print(f'DCInside gallery check passed: {len(table.select("tr.us-post"))} post rows')
+        return
+
     monitor = Notification(
         gallery_url,
         False,  # GitHub용 데스크톱 알림 없음
