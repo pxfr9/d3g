@@ -13,6 +13,8 @@ import os
 import sys
 import base64
 import requests
+from curl_cffi import requests as curl_requests
+from curl_cffi.requests.exceptions import RequestException as CurlRequestException
 import time
 import logging
 import threading
@@ -451,27 +453,45 @@ class get_session(object):
         return cls.instance
 
 
+class _DCResponse(curl_requests.Response):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise requests.HTTPError(f'HTTP {self.status_code}: {self.reason}', response=self)
+
+    def iter_content(self, chunk_size=None):
+        try:
+            yield from super().iter_content()
+        except CurlRequestException as exc:
+            raise requests.RequestException(str(exc), response=self) from exc
+
+
+class _DCSession(curl_requests.Session):
+    def request(self, method, url, **kwargs):
+        try:
+            return super().request(method, url, **kwargs)
+        except CurlRequestException as exc:
+            raise requests.RequestException(str(exc), response=exc.response) from exc
+
+
 class get_dc_session(object):
-    """DCInside 전용 세션. 외부사이트/GoFile의 기존 세션과 분리한다."""
+    """DCInside 요청에 Chrome 호환 TLS 및 HTTP 연결을 사용한다."""
     @classmethod
     def create_new(cls):
-        session = requests.Session()
-        session.headers.update({
-            'User-Agent': (
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                'AppleWebKit/537.36 (KHTML, like Gecko) '
-                'Chrome/143.0.0.0 Safari/537.36'
-            ),
-            'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
-        })
-        cls.instance = session
+        cls.instance = _DCSession(
+            impersonate='chrome',
+            response_class=_DCResponse,
+        )
         return cls()
-
     def __new__(cls):
         if not hasattr(cls, 'instance'):
             cls.create_new()
         return cls.instance
-
 
 # url로 요청을 보내는 함수
 def get_html(url):
@@ -483,7 +503,11 @@ def get_html(url):
         if resp.status_code == 200:
             return resp.text
         else:
-            return requests.exceptions.HTTPError(f'Status Code: {resp.status_code}')
+            message = f'Status Code: {resp.status_code}'
+            if resp.status_code == 403 and resp.headers.get('cf-mitigated') == 'challenge':
+                message += ' (Cloudflare 접속 확인 필요)'
+            return requests.exceptions.HTTPError(message, response=resp)
+
 
 
 def get_html_text(url):
@@ -1137,7 +1161,7 @@ def safe_get(url: str, *, referer: str | None = None, timeout: int | float = HTT
         if resp.status_code in {408, 429, 500, 502, 503, 504}:
             _mark_external_failure(requests.HTTPError(response=resp))
 
-        if resp.is_redirect or resp.is_permanent_redirect:
+        if resp.is_redirect:
             location = resp.headers.get("Location")
             if not location:
                 return resp
