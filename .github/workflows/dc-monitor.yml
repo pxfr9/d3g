@@ -13,7 +13,10 @@ permissions:
 
 jobs:
   monitor:
-    runs-on: ubuntu-latest
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 360
     env:
       DC_GALLERY_URL: ${{ inputs.gallery_url || vars.DC_GALLERY_URL }}
@@ -43,12 +46,21 @@ jobs:
             exit 1
           fi
 
-      - name: Ensure 7-Zip
+      - name: Check Windows tools
+        shell: pwsh
         run: |
-          if ! command -v 7z >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y p7zip-full
-          fi
+          foreach ($name in '7-Zip', 'ClamAV') {
+            $directory = Join-Path $env:ProgramFiles $name
+            if (Test-Path -LiteralPath $directory) {
+              $directory >> $env:GITHUB_PATH
+              $env:PATH = "$directory;$env:PATH"
+            }
+          }
+          foreach ($command in '7z') {
+            if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
+              throw "Missing Windows runner tool: $command"
+            }
+          }
 
       # data/를 그대로 GitHub Cache에 저장하지 않고 암호화된 상태 파일만 캐시합니다.
       - name: Restore encrypted monitor state
@@ -188,6 +200,9 @@ jobs:
 
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
+
+      - name: Verify live gallery access
+        run: python -u main_github.py --check-gallery
 
       - name: Run DC Monitor
         run: python -u main_github.py
@@ -386,18 +401,19 @@ jobs:
 
           # 각 명령에 별도 제한을 둬 ClamAV 한 단계가 Job 전체를 붙잡지 않게 합니다.
           if ! command -v clamscan >/dev/null 2>&1; then
-            if ! timeout --signal=TERM --kill-after=10s 60s sudo apt-get update -qq; then
-              echo "::warning::ClamAV 패키지 목록 갱신이 실패/시간초과되어 악성코드 검사를 건너뜁니다."
+            if ! choco install clamav --yes --no-progress --execution-timeout=120; then
+              echo "::warning::ClamAV 설치에 실패해 파일 검사를 건너뜁니다."
               exit 0
             fi
-            if ! timeout --signal=TERM --kill-after=10s 120s sudo apt-get install -y clamav; then
-              echo "::warning::ClamAV 설치가 실패/시간초과되어 악성코드 검사를 건너뜁니다."
-              exit 0
-            fi
+            export PATH="/c/Program Files/ClamAV:$PATH"
+          fi
+          if ! command -v clamscan >/dev/null 2>&1; then
+            echo "::warning::ClamAV 실행 파일을 찾을 수 없어 파일 검사를 건너뜁니다."
+            exit 0
           fi
 
           # DB 갱신은 최대 90초. 실패해도 현재 DB로 실제 검사는 계속합니다.
-          if ! timeout --signal=TERM --kill-after=10s 90s sudo freshclam >/dev/null 2>&1; then
+          if ! timeout --signal=TERM --kill-after=10s 90s freshclam >/dev/null 2>&1; then
             echo "::warning::ClamAV 탐지 DB 갱신이 실패/시간초과되었습니다. 현재 설치된 DB로 검사합니다."
           fi
 
